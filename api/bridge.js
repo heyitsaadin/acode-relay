@@ -5,6 +5,12 @@ const VERSION = require('../lib/version');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 module.exports = async (req, res) => {
+  // The plugin calls this from Acode's webview, so browsers need CORS (the custom header forces a preflight).
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'x-relay-token, content-type');
+  res.setHeader('Access-Control-Max-Age', '86400');
+  if (req.method === 'OPTIONS') { res.statusCode = 204; return res.end(); }
   if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
   const action = String(req.query.action || '');
   const token = String(req.headers['x-relay-token'] || '');
