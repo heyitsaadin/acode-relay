@@ -1,6 +1,7 @@
 // Phone <-> relay. The phone's token IS its account: the first valid ping claims it.
 const { cmd, pipeline } = require('../lib/redis');
 const { TENANT_TTL, validToken, hash, key, ip, allow, body, send } = require('../lib/auth');
+const stats = require('../lib/stats');
 const VERSION = require('../lib/version');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -22,14 +23,15 @@ module.exports = async (req, res) => {
     if (action === 'ping') {
       const exists = await cmd('EXISTS', key(h, 'meta'));
       if (!exists) {
-        if (!(await allow('new:' + ip(req), 20, 3600))) return send(res, 429, { error: 'too many new connections from this network, try later' });
+        if (!(await allow('new:' + ip(req), 20, 3600))) { await stats.limited(); return send(res, 429, { error: 'too many new connections from this network, try later' }); }
         await cmd('SET', key(h, 'meta'), JSON.stringify({ tools: [], instructions: '', version: VERSION }), 'EX', TENANT_TTL);
+        await stats.created(h);
       }
       return send(res, 200, { ok: true, redis: 'ok', version: VERSION });
     }
 
     if (!(await cmd('EXISTS', key(h, 'meta')))) return send(res, 404, { error: 'not found' });
-    if (!(await allow('b:' + h, 600, 60))) return send(res, 429, { error: 'rate limited' });
+    if (!(await allow('b:' + h, 600, 60))) { await stats.limited(); return send(res, 429, { error: 'rate limited' }); }
     const b = await body(req);
 
     if (action === 'register') {
@@ -38,11 +40,12 @@ module.exports = async (req, res) => {
       const s = JSON.stringify(meta);
       if (s.length > 400000) return send(res, 413, { error: 'tool list too large' });
       await cmd('SET', key(h, 'meta'), s, 'EX', TENANT_TTL);
+      await stats.version(h, meta.version);
       return send(res, 200, { ok: true });
     }
 
     if (action === 'poll') {
-      await cmd('SET', key(h, 'seen'), Date.now(), 'EX', 300);
+      await Promise.all([cmd('SET', key(h, 'seen'), Date.now(), 'EX', 300), stats.seen(h)]);
       await cmd('EXPIRE', key(h, 'meta'), TENANT_TTL);
       // Hold the request open for a few seconds only while Claude was recently active (saves Redis commands when idle).
       const last = +(await cmd('GET', key(h, 'lastmcp')) || 0);
@@ -65,6 +68,7 @@ module.exports = async (req, res) => {
 
     return send(res, 400, { error: 'unknown action' });
   } catch (e) {
+    await stats.error();
     return send(res, 500, { error: String(e.message || e).slice(0, 200) });
   }
 };

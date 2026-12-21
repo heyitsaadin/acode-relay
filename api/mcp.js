@@ -2,6 +2,7 @@
 const crypto = require('crypto');
 const { cmd } = require('../lib/redis');
 const { validToken, hash, key, allow, body, send } = require('../lib/auth');
+const stats = require('../lib/stats');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
@@ -22,12 +23,14 @@ async function handle(msg, h, meta) {
       await cmd('SET', key(h, 'lastmcp'), Date.now(), 'EX', 300);
       await cmd('RPUSH', key(h, 'q'), JSON.stringify({ id: jid, rpc: msg, ts: Date.now() }));
       await cmd('EXPIRE', key(h, 'q'), 120);
+      await stats.call(h);
       const end = Date.now() + 55000;
       while (Date.now() < end) {
         const raw = await cmd('GET', key(h, 'r:' + jid));
         if (raw) { await cmd('DEL', key(h, 'r:' + jid)); return JSON.parse(raw); }
         await sleep(400);
       }
+      await stats.error();
       return textErr(id, 'Acode did not respond in time (is the app in the background?)');
     }
     default: return fail(id, -32601, 'Method not found');
@@ -43,13 +46,14 @@ module.exports = async (req, res) => {
     const h = hash(token);
     const raw = await cmd('GET', key(h, 'meta'));
     if (!raw) return send(res, 404, { error: 'not found' });
-    if (!(await allow('m:' + h, 300, 60))) return send(res, 429, { error: 'rate limited' });
+    if (!(await allow('m:' + h, 300, 60))) { await stats.limited(); return send(res, 429, { error: 'rate limited' }); }
     const meta = JSON.parse(raw);
     const b = await body(req);
     const out = Array.isArray(b) ? (await Promise.all(b.map((m) => handle(m, h, meta)))).filter(Boolean) : await handle(b, h, meta);
     if (!out || (Array.isArray(out) && !out.length)) { res.statusCode = 202; return res.end(); }
     return send(res, 200, out);
   } catch (e) {
+    await stats.error();
     return send(res, 500, { error: String(e.message || e).slice(0, 200) });
   }
 };
