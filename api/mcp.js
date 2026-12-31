@@ -2,13 +2,14 @@
 const crypto = require('crypto');
 const { cmd } = require('../lib/redis');
 const { validToken, hash, key, allow, body, send } = require('../lib/auth');
+const { seal, open } = require('../lib/seal');
 const stats = require('../lib/stats');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
 const fail = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 const textErr = (id, t) => ok(id, { content: [{ type: 'text', text: t }], isError: true });
 
-async function handle(msg, h, meta) {
+async function handle(msg, token, h, meta) {
   const { id, method, params } = msg || {};
   if (id === undefined || id === null) return null;
   switch (method) {
@@ -21,13 +22,14 @@ async function handle(msg, h, meta) {
       if (!seen || Date.now() - seen > 90000) return textErr(id, 'Your phone is not connected. Open Acode and tap Start server in the Claude MCP panel.');
       const jid = crypto.randomUUID();
       await cmd('SET', key(h, 'lastmcp'), Date.now(), 'EX', 300);
-      await cmd('RPUSH', key(h, 'q'), JSON.stringify({ id: jid, rpc: msg, ts: Date.now() }));
+      await cmd('RPUSH', key(h, 'q'), seal(token, key(h, 'q'), JSON.stringify({ id: jid, rpc: msg, ts: Date.now() })));
       await cmd('EXPIRE', key(h, 'q'), 120);
       await stats.call(h);
+      const slot = key(h, 'r:' + jid);
       const end = Date.now() + 55000;
       while (Date.now() < end) {
-        const raw = await cmd('GET', key(h, 'r:' + jid));
-        if (raw) { await cmd('DEL', key(h, 'r:' + jid)); return JSON.parse(raw); }
+        const raw = await cmd('GET', slot);
+        if (raw) { await cmd('DEL', slot); return JSON.parse(open(token, slot, raw)); }
         await sleep(400);
       }
       await stats.error();
@@ -49,7 +51,7 @@ module.exports = async (req, res) => {
     if (!(await allow('m:' + h, 300, 60))) { await stats.limited(); return send(res, 429, { error: 'rate limited' }); }
     const meta = JSON.parse(raw);
     const b = await body(req);
-    const out = Array.isArray(b) ? (await Promise.all(b.map((m) => handle(m, h, meta)))).filter(Boolean) : await handle(b, h, meta);
+    const out = Array.isArray(b) ? (await Promise.all(b.map((m) => handle(m, token, h, meta)))).filter(Boolean) : await handle(b, token, h, meta);
     if (!out || (Array.isArray(out) && !out.length)) { res.statusCode = 202; return res.end(); }
     return send(res, 200, out);
   } catch (e) {

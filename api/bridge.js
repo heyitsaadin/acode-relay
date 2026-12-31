@@ -1,6 +1,7 @@
 // Phone <-> relay. The phone's token IS its account: the first valid ping claims it.
 const { cmd, pipeline } = require('../lib/redis');
 const { TENANT_TTL, validToken, hash, key, ip, allow, body, send } = require('../lib/auth');
+const { seal, open } = require('../lib/seal');
 const stats = require('../lib/stats');
 const VERSION = require('../lib/version');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -52,7 +53,12 @@ module.exports = async (req, res) => {
       const holdUntil = Date.now() + (Date.now() - last < 120000 ? 5000 : 0);
       for (;;) {
         const raw = await cmd('LPOP', key(h, 'q'));
-        if (raw) return send(res, 200, { job: JSON.parse(raw) });
+        if (raw) {
+          let job;
+          try { job = JSON.parse(open(token, key(h, 'q'), raw)); }
+          catch (e) { await stats.error(); continue; } // unreadable entry (queued before this update, or altered): drop it
+          return send(res, 200, { job });
+        }
         if (Date.now() >= holdUntil) return send(res, 200, {});
         await sleep(500);
       }
@@ -62,7 +68,8 @@ module.exports = async (req, res) => {
       if (!b.id || !/^[\w-]{8,64}$/.test(String(b.id))) return send(res, 400, { error: 'bad id' });
       const s = JSON.stringify(b.response || {});
       if (s.length > 900000) return send(res, 413, { error: 'result too large' });
-      await pipeline([['SET', key(h, 'r:' + b.id), s, 'EX', 120]]);
+      const slot = key(h, 'r:' + b.id);
+      await pipeline([['SET', slot, seal(token, slot, s), 'EX', 120]]);
       return send(res, 200, { ok: true });
     }
 
