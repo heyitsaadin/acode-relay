@@ -30,7 +30,9 @@ module.exports = async (req, res) => {
       return send(res, 200, { ok: true, redis: 'ok', version: VERSION });
     }
 
-    if (!(await cmd('EXISTS', key(h, 'meta')))) return send(res, 404, { error: 'not found' });
+    // With RELAY_TOKEN set, validToken already proved ownership, so register may create the account itself.
+    const owner = !!process.env.RELAY_TOKEN && action === 'register';
+    if (!owner && !(await cmd('EXISTS', key(h, 'meta')))) return send(res, 404, { error: 'not found' });
     if (!(await allow('b:' + h, 600, 60))) { await stats.limited(); return send(res, 429, { error: 'rate limited' }); }
     const b = await body(req);
 
