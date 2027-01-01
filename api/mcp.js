@@ -51,6 +51,7 @@ module.exports = async (req, res) => {
     if (!(await allow('m:' + h, 300, 60))) { await stats.limited(); return send(res, 429, { error: 'rate limited' }); }
     const meta = JSON.parse(raw);
     const b = await body(req);
+    if (Array.isArray(b) && b.length > 20) return send(res, 413, { error: 'batch too large' });
     const out = Array.isArray(b) ? (await Promise.all(b.map((m) => handle(m, token, h, meta)))).filter(Boolean) : await handle(b, token, h, meta);
     if (!out || (Array.isArray(out) && !out.length)) { res.statusCode = 202; return res.end(); }
     return send(res, 200, out);
