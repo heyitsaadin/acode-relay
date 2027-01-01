@@ -10,7 +10,8 @@ module.exports = async (req, res) => {
     out.redis = pong === 'PONG' ? 'ok' : String(pong);
     out.ok = out.redis === 'ok';
   } catch (e) {
-    out.redis = String(e.message || e).slice(0, 160);
+    const m = String(e.message || e);
+    out.redis = m.startsWith('not connected') ? m : 'error';
   }
   res.statusCode = out.ok ? 200 : 500;
   res.end(JSON.stringify(out));
