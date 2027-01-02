@@ -28,6 +28,8 @@ The connector URL contains your token. Treat it like a password.
 
 Vercel also keeps its own request logs, which can include your IP address and the connector URL with its token.
 
+Queued commands and results are encrypted in Redis (AES-256-GCM) with a key derived from your token. This is not end-to-end: the running relay still sees them.
+
 ## Host your own
 
 You need a Vercel account and a Redis database.
